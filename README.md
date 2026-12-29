@@ -31,7 +31,7 @@ Laboratorio indipendente: analizza software pubblico e verifica l'avvio minimo d
 
 ## Diagnostica v2
 
-I log mostrano un record strutturato AUTO_LAB_REPORT con il motivo del blocco (source/distribution/image scan), ID delle vulnerabilità note, fase tecnica fallita e categoria diagnostica. I messaggi grezzi dei processi non vengono pubblicati. Trivy usa cache separata su disco, stdout JSON separato da stderr e limite di lettura 24 MB. Il probe n8n controlla un servizio locale senza pubblicare porte.
+I log mostrano un record strutturato AUTO_LAB_REPORT con il motivo del blocco (source/distribution/image scan), ID delle vulnerabilità note, fase tecnica fallita e categoria diagnostica. I messaggi grezzi dei processi non vengono pubblicati. Trivy usa cache separata su disco con UID non-root del runner, stdout JSON separato da stderr e limite di lettura 24 MB. Gli errori HTTP riportano il servizio e codice, con un solo retry per 502/503/504 o 429 con Retry-After breve. Il probe n8n controlla un servizio locale senza pubblicare porte.
 
 ## Stati
 

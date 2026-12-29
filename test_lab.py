@@ -50,4 +50,19 @@ class Tests(unittest.TestCase):
     def test_missing_image_scan_not_success(self,run,pull):
         with self.assertRaises(lab.StageError): lab.image_smoke(lab.PROJECTS['n8n'])
         self.assertEqual(run.call_count,1)
+    @patch('lab.os.getuid',return_value=1001)
+    @patch('lab.os.getgid',return_value=1001)
+    @patch('lab.command',return_value=(0,'',''))
+    @patch('lab.checked',return_value='ok')
+    def test_scanner_uses_nonroot_cache_owner(self,checked,command,gid,uid):
+        lab.docker_run('image',['--version'],cache='/scratch/test')
+        self.assertIn('1001:1001',checked.call_args.args[0])
+        self.assertIn('--cap-drop=ALL',checked.call_args.args[0])
+    @patch('lab.urllib.request.urlopen',side_effect=lab.urllib.error.HTTPError('https://api.github.com',403,'Forbidden',{'X-RateLimit-Remaining':'0'},None))
+    def test_http_diagnostics(self,request):
+        with self.assertRaises(lab.StageError) as context:
+            lab.request('https://api.github.com/repos/a/b')
+        self.assertEqual(context.exception.hint,'HTTP_RATE_LIMIT')
+        self.assertEqual(context.exception.stage,'github_api')
+        self.assertEqual(request.call_count,1)
 if __name__=='__main__': unittest.main()

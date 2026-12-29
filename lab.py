@@ -1,5 +1,5 @@
 """Public repository preflight and deliberately limited offline smoke tests."""
-import argparse, base64, json, os, re, secrets, subprocess, tempfile, time, urllib.request, urllib.parse
+import argparse, base64, json, os, re, secrets, subprocess, tempfile, time, urllib.request, urllib.parse, urllib.error
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -22,9 +22,24 @@ def normalize(value):
 def request(url, data=None, limit=6_000_000):
     req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None,
                                 headers={'User-Agent':'github-auto-lab/1.0','Accept':'application/json','Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=20) as res:
-        raw = res.read(limit+1)
-    if len(raw)>limit: raise ValueError('API response too large')
+    label={'api.github.com':'github_api','pypi.org':'pypi_api','api.osv.dev':'osv_api'}.get(urllib.parse.urlparse(url).hostname,'public_api')
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as res:
+                raw = res.read(limit+1)
+            break
+        except urllib.error.HTTPError as error:
+            status=error.code
+            retry_after=error.headers.get('Retry-After','') if error.headers else ''
+            short_retry=status==429 and retry_after.isdecimal() and int(retry_after)<=10
+            if attempt==0 and (status in {502,503,504} or short_retry):
+                time.sleep(max(1,int(retry_after)) if short_retry else 3)
+                continue
+            hint='HTTP_RATE_LIMIT' if status==429 or (status==403 and error.headers and error.headers.get('X-RateLimit-Remaining')=='0') else 'HTTP_'+str(status)
+            raise StageError(label,status,hint) from None
+        except (urllib.error.URLError,TimeoutError) as error:
+            raise StageError(label,124 if isinstance(error,TimeoutError) else 1,'NETWORK_OR_TIMEOUT') from None
+    if len(raw)>limit: raise StageError(label,125,'RESPONSE_LIMIT')
     return json.loads(raw)
 
 def osv(packages):
@@ -135,10 +150,16 @@ def image_pull(image):
 
 def docker_run(image,args,*,network='none',mount=None,entrypoint=None,seconds=90,write_wheels=False,stage='container_probe',cache=None):
     name='auto-lab-'+secrets.token_hex(8)
+    # Cache and downloads are created under the non-root runner UID so cleanup
+    # cannot fail on private directories created by a different UID.
+    user='65532:65532'
+    if cache or write_wheels:
+        if os.getuid()==0 or os.getgid()==0: raise StageError(stage,1,'NON_ROOT_RUNNER_REQUIRED')
+        user=f'{os.getuid()}:{os.getgid()}'
     cmd=['docker','run','--rm','--name',name,'--network',network,'--cap-drop=ALL',
          '--security-opt=no-new-privileges','--pids-limit=256','--memory=2g','--cpus=2',
          '--read-only','--tmpfs','/tmp:rw,exec,nosuid,nodev,size=1500m',
-         '--user','65532:65532','-e','HOME=/tmp','-e','PYTHONDONTWRITEBYTECODE=1']
+         '--user',user,'-e','HOME=/tmp','-e','PYTHONDONTWRITEBYTECODE=1']
     if mount:
         cmd+=['--mount',f'type=bind,src={mount},dst=/wheels'+('' if write_wheels else ',readonly')]
     if cache:
@@ -187,7 +208,7 @@ def python_smoke(p):
     base=image_pull('python:3.12-slim')
     result={'tested_artifact':package+'=='+version,'base_image':base,'scope':p['note']}
     with tempfile.TemporaryDirectory(prefix='auto-lab-') as folder:
-        os.chmod(folder,0o777)
+        os.chmod(folder,0o755)
         docker_run(base,['python','-m','pip','--isolated','download','--disable-pip-version-check',
                          '--index-url','https://pypi.org/simple','--only-binary=:all:','--dest','/wheels',package+'=='+version],
                    network='bridge',mount=folder,write_wheels=True,seconds=180,stage='wheel_download')
@@ -216,7 +237,7 @@ def image_smoke(p):
     scanner=image_pull('aquasec/trivy:0.77.0')
     result['scanner_artifact']=scanner
     with tempfile.TemporaryDirectory(prefix='auto-lab-scan-') as cache:
-        os.chmod(cache,0o777)
+        os.chmod(cache,0o700)
         raw=docker_run(scanner,['image','--image-src','remote','--cache-dir','/scan-cache','--scanners','vuln',
                                 '--severity','HIGH,CRITICAL','--format','json','--quiet',digest],
                     network='bridge',entrypoint='/usr/local/bin/trivy',seconds=240,cache=cache,stage='image_vulnerability_scan')
