@@ -1,9 +1,6 @@
 name: Auto Lab
 run-name: Auto Lab · ${{ inputs.project || 'all' }} · ${{ inputs.mode || 'smoke' }}
 on:
-  push:
-    branches: [main]
-    paths: ['lab.py']
   workflow_dispatch:
     inputs:
       project:
@@ -27,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Auto Lab v2 validation 2026-12-30')
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
