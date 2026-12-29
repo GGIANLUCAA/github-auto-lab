@@ -1,9 +1,6 @@
 name: Auto Lab
-run-name: Auto Lab · ${{ inputs.project || 'repair' }} · ${{ inputs.mode || 'smoke' }}
+run-name: Auto Lab · ${{ inputs.project || 'all' }} · ${{ inputs.mode || 'smoke' }}
 on:
-  push:
-    branches: [main]
-    paths: ['lab.py']
   workflow_dispatch:
     inputs:
       project:
@@ -27,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Auto Lab v2.1 targeted repair validation')
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -35,15 +32,15 @@ jobs:
     steps:
       - id: plan
         env:
-          PROJECT: ${{ inputs.project || 'repair' }}
+          PROJECT: ${{ inputs.project || 'all' }}
         run: |
           python - <<'PY'
           import json, os
           allowed = ["crawl4ai","browser-use","trendspyg","n8n","activepieces","postiz"]
           p=os.environ["PROJECT"]
-          assert p in allowed+["all","custom","repair"]
+          assert p in allowed+["all","custom"]
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-              f.write("projects="+json.dumps(allowed if p=="all" else ["n8n","browser-use"] if p=="repair" else [p])+"\n")
+              f.write("projects="+json.dumps(allowed if p=="all" else [p])+"\n")
           PY
   test:
     needs: plan
