@@ -1,0 +1,7 @@
+{
+  "name": "GitHub Auto Lab — editor only",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "hostRequirements": {"cpus":2},
+  "postCreateCommand": "python3 -m unittest -v test_lab",
+  "customizations": {"vscode": {"settings": {"terminal.integrated.defaultProfile.linux": "bash"}}}
+}

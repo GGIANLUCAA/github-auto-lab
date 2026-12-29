@@ -1,0 +1,68 @@
+name: Auto Lab
+run-name: Auto Lab · ${{ inputs.project }} · ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Progetto (all per tutti i sei)
+        type: choice
+        options: [all, crawl4ai, browser-use, trendspyg, n8n, activepieces, postiz, custom]
+        default: all
+      mode:
+        description: Preflight = analisi; smoke = test limitato offline
+        type: choice
+        options: [preflight, smoke]
+        default: preflight
+      repository:
+        description: Solo custom, URL GitHub pubblico
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: auto-lab
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      projects: ${{ steps.plan.outputs.projects }}
+    steps:
+      - id: plan
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          python - <<'PY'
+          import json, os
+          allowed = ["crawl4ai","browser-use","trendspyg","n8n","activepieces","postiz"]
+          p=os.environ["PROJECT"]
+          assert p in allowed+["all","custom"]
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("projects="+json.dumps(allowed if p=="all" else [p])+"\n")
+          PY
+  test:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        project: ${{ fromJSON(needs.plan.outputs.projects) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Self-test
+        run: python3 -m unittest -v test_lab
+      - name: Analyze and test
+        env:
+          PROJECT: ${{ matrix.project }}
+          MODE: ${{ inputs.mode }}
+          PUBLIC_REPO: ${{ inputs.repository }}
+        run: python3 lab.py "$PROJECT" --mode "$MODE" --repo "$PUBLIC_REPO"
+      - name: Cleanup test containers
+        if: always()
+        run: docker ps -aq --filter name=auto-lab- | xargs -r docker rm -f
