@@ -10,10 +10,10 @@ Laboratorio indipendente: analizza software pubblico e verifica l'avvio minimo d
 
 | Progetto | Test massimo previsto |
 |---|---|
-| Crawl4AI | Download wheel, OSV, installazione e import senza rete |
-| Browser Use | Download wheel, OSV, installazione e import senza rete |
-| Trendspyg | Download wheel, OSV, installazione e import senza rete |
-| n8n | Immagine ufficiale, Trivy, CLI --version offline |
+| Crawl4AI | Download wheel, OSV, installazione ed estrazione CSS da HTML sintetico |
+| Browser Use | Download wheel, OSV, import API Browser e Agent senza rete |
+| Trendspyg | Download wheel, OSV, diff e filtro trend sintetici di gioielli |
+| n8n | Immagine ufficiale, Trivy, CLI --version e richiesta locale /healthz offline |
 | Activepieces | Immagine ufficiale, Trivy, verifica runtime Node offline |
 | Postiz | Immagine ufficiale, Trivy, verifica runtime Node offline |
 
@@ -29,6 +29,10 @@ Laboratorio indipendente: analizza software pubblico e verifica l'avvio minimo d
 - I sei smoke test testano distribuzioni correnti e possono bloccarsi per vulnerabilità, rate limit, dipendenze o timeout. INCOMPLETE non equivale a incompatibilità.
 - Codespaces: configurazione per modificare il laboratorio, non per eseguire codice non fidato. Non crearne uno prima di aver verificato quota residua e hard stop a 0 nella pagina [Billing](https://github.com/settings/billing). Arresta e cancella il codespace dopo l'uso per evitare consumo di storage. Actions è la strada consigliata e non richiede Codespaces.
 
+## Diagnostica v2
+
+I log mostrano un record strutturato AUTO_LAB_REPORT con il motivo del blocco (source/distribution/image scan), ID delle vulnerabilità note, fase tecnica fallita e categoria diagnostica. I messaggi grezzi dei processi non vengono pubblicati. Trivy usa cache separata su disco, stdout JSON separato da stderr e limite di lettura 24 MB. Il probe n8n controlla un servizio locale senza pubblicare porte.
+
 ## Stati
 
 PREFLIGHT_ONLY = analisi terminata (leggere stato scan); PASS_LIMITED = probe riuscito; BLOCKED_SECURITY = finding o scansione preliminare non disponibile; INCOMPLETE = controllo non concluso. Stato di workflow rosso può quindi essere un blocco protettivo, non necessariamente un difetto del software.
@@ -36,5 +40,7 @@ PREFLIGHT_ONLY = analisi terminata (leggere stato scan); PASS_LIMITED = probe ri
 ## Verifica del laboratorio
 
 `python3 -m unittest -v test_lab`
+
+I test funzionali sono sintetici e non dimostrano operatività con Google Trends, cataloghi o piattaforme social in produzione.
 
 I workflow non ricevono credenziali commerciali. Non collegare segreti al repository.

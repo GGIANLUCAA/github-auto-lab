@@ -28,7 +28,8 @@ def request(url, data=None, limit=6_000_000):
     return json.loads(raw)
 
 def osv(packages):
-    packages = list(dict.fromkeys(packages))[:300]
+    packages = list(dict.fromkeys(packages))
+    if len(packages)>300: raise ValueError('Dependency scan limit exceeded')
     if not packages: return {'status':'NOT_SCANNED','packages':0}
     found=[]
     for offset in range(0,len(packages),50):
@@ -87,28 +88,52 @@ def preflight(repo):
             'direct_npm_dependency_count':len(set(direct)), 'review_flags':findings,
             'source_dependency_scan':scan,'source_scan_scope':'Root manifests only; source is never executed; monorepo and unpinned deps not covered'}
 
-def command(args, seconds=100):
-    # Candidate output never enters Actions logs or workflow commands.
-    with tempfile.TemporaryFile() as output:
-        try:
-            p=subprocess.run(args,stdout=output,stderr=subprocess.STDOUT,timeout=seconds,check=False)
-            output.seek(0)
-            capture=output.read(1_000_000).decode('utf-8','replace')
-            return p.returncode,capture
-        except subprocess.TimeoutExpired: return 124,''
+class StageError(RuntimeError):
+    def __init__(self, stage, code, hint):
+        self.stage, self.code, self.hint = stage, code, hint
+        super().__init__(stage)
 
-def checked(args, seconds=100):
-    code,output=command(args,seconds)
-    if code: raise RuntimeError('command failed (exit '+str(code)+')')
+def diagnostic(code, message):
+    # Only fixed labels leave the runner; never print candidate output.
+    m=message.lower()
+    if code==124: return 'TIMEOUT'
+    if code==137 or 'out of memory' in m: return 'RESOURCE_LIMIT'
+    for needles, label in [
+        (('too many requests','429','rate limit','toomanyrequests'), 'REGISTRY_RATE_LIMIT'),
+        (('permission denied','read-only file system','operation not permitted'), 'FILESYSTEM_PERMISSION'),
+        (('no space left','disk quota'), 'STORAGE_LIMIT'),
+        (('no matching distribution','could not find a version','resolutionimpossible'), 'DEPENDENCY_RESOLUTION'),
+        (('manifest unknown','not found','no such image'), 'ARTIFACT_NOT_FOUND'),
+        (('certificate','tls handshake'), 'TLS_ERROR'),
+        (('connection refused','i/o timeout','network is unreachable'), 'NETWORK_ERROR'),
+    ]:
+        if any(n in m for n in needles): return label
+    return 'PROCESS_FAILED'
+
+def command(args, seconds=100, limit=24_000_000):
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        try:
+            proc=subprocess.run(args,stdout=output,stderr=errors,timeout=seconds,check=False)
+            output.seek(0)
+            errors.seek(0)
+            raw=output.read(limit+1)
+            err=errors.read(100_000).decode('utf-8','replace')
+            if len(raw)>limit: return 125,'','OUTPUT_LIMIT'
+            return proc.returncode,raw.decode('utf-8','replace'),diagnostic(proc.returncode,err+raw[:100_000].decode('utf-8','replace'))
+        except subprocess.TimeoutExpired: return 124,'','TIMEOUT'
+
+def checked(args, seconds=100, stage='command'):
+    code,output,hint=command(args,seconds)
+    if code: raise StageError(stage,code,hint)
     return output.strip()
 
 def image_pull(image):
-    checked(['docker','pull',image],180)
-    digest=checked(['docker','image','inspect','--format','{{index .RepoDigests 0}}',image],15)
+    checked(['docker','pull',image],180,stage='image_pull')
+    digest=checked(['docker','image','inspect','--format','{{index .RepoDigests 0}}',image],15,stage='image_digest')
     if not re.fullmatch(r'[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}',digest): raise ValueError('Missing image digest')
     return digest
 
-def docker_run(image,args,*,network='none',mount=None,entrypoint=None,seconds=90,write_wheels=False):
+def docker_run(image,args,*,network='none',mount=None,entrypoint=None,seconds=90,write_wheels=False,stage='container_probe',cache=None):
     name='auto-lab-'+secrets.token_hex(8)
     cmd=['docker','run','--rm','--name',name,'--network',network,'--cap-drop=ALL',
          '--security-opt=no-new-privileges','--pids-limit=256','--memory=2g','--cpus=2',
@@ -116,9 +141,42 @@ def docker_run(image,args,*,network='none',mount=None,entrypoint=None,seconds=90
          '--user','65532:65532','-e','HOME=/tmp','-e','PYTHONDONTWRITEBYTECODE=1']
     if mount:
         cmd+=['--mount',f'type=bind,src={mount},dst=/wheels'+('' if write_wheels else ',readonly')]
+    if cache:
+        cmd+=['--mount',f'type=bind,src={cache},dst=/scan-cache']
     if entrypoint: cmd+=['--entrypoint',entrypoint]
-    try: return checked(cmd+[image]+args,seconds)
+    try: return checked(cmd+[image]+args,seconds,stage=stage)
     finally: command(['docker','rm','-f',name],15)
+
+FUNCTIONAL = {
+    'trendspyg': """
+from trendspyg import diff_trends, filter_changes
+old=[{'keyword':'silver ring','volume_min':1000},{'keyword':'old pendant','volume_min':500}]
+new=[{'keyword':'silver ring','volume_min':2500},{'keyword':'lab grown diamond','volume_min':3000}]
+changes=diff_trends(old,new)
+assert {(x['keyword'],x['event']) for x in changes}=={('silver ring','volume_up'),('lab grown diamond','new'),('old pendant','dropped')}
+selected=filter_changes(changes, min_volume=2000, events=['new','volume_up'], keywords=['ring','diamond'])
+assert len(selected)==2
+assert diff_trends(new,new)==[]
+""",
+    'crawl4ai': """
+from crawl4ai import JsonCssExtractionStrategy
+schema={'name':'Jewelry','baseSelector':'div.item','fields':[{'name':'title','selector':'h2','type':'text'},{'name':'price','selector':'span','type':'text'}]}
+strategy=JsonCssExtractionStrategy(schema)
+data=strategy.extract('https://example.invalid/', '<div class="item"><h2>Silver ring</h2><span>29</span></div>')
+assert len(data)==1 and data[0]['title']=='Silver ring' and data[0]['price']=='29'
+""",
+    'browser_use': """
+from browser_use import Browser, Agent
+assert callable(Browser) and callable(Agent)
+""",
+}
+
+N8N_HEALTH = """
+const {spawn}=require('node:child_process');
+const child=spawn('n8n',['start'],{stdio:'ignore',env:{...process.env,N8N_USER_FOLDER:'/tmp/n8n',N8N_DIAGNOSTICS_ENABLED:'false',N8N_VERSION_NOTIFICATIONS_ENABLED:'false',N8N_TEMPLATES_ENABLED:'false',N8N_HOST:'127.0.0.1',N8N_LISTEN_ADDRESS:'127.0.0.1',N8N_PORT:'5678'}});
+let failed=false; child.on('error',()=>{failed=true});
+(async()=>{for(let i=0;i<60;i++){if(failed||child.exitCode!==null)break;try{const r=await fetch('http://127.0.0.1:5678/healthz',{signal:AbortSignal.timeout(1000)});if(r.ok){child.kill();process.exit(0)}}catch(e){} await new Promise(r=>setTimeout(r,1000));}child.kill();process.exit(1)})();
+"""
 
 def python_smoke(p):
     package=p['package']
@@ -132,7 +190,7 @@ def python_smoke(p):
         os.chmod(folder,0o777)
         docker_run(base,['python','-m','pip','--isolated','download','--disable-pip-version-check',
                          '--index-url','https://pypi.org/simple','--only-binary=:all:','--dest','/wheels',package+'=='+version],
-                   network='bridge',mount=folder,write_wheels=True,seconds=180)
+                   network='bridge',mount=folder,write_wheels=True,seconds=180,stage='wheel_download')
         wheels=list(Path(folder).glob('*.whl'))
         pins=[]
         for wheel in wheels:
@@ -142,11 +200,12 @@ def python_smoke(p):
         if not pins or len(pins)>300: raise ValueError('Missing or too many dependencies')
         result['distribution_dependency_scan']=osv(pins)
         if result['distribution_dependency_scan']['status']!='NO_KNOWN_FINDINGS':
-            result['status']='BLOCKED_SECURITY'; return result
+            result['status']='BLOCKED_SECURITY'; result['blocked_at']='distribution_dependency_scan'; return result
         script=('import subprocess,sys; subprocess.check_call([sys.executable,"-m","pip","--isolated","install",'
                 '"--no-index","--find-links=/wheels","--only-binary=:all:","--target=/tmp/lab",'
                 +repr(package+'=='+version)+']); sys.path.insert(0,"/tmp/lab"); import importlib; importlib.import_module('+repr(p['module'])+')')
-        docker_run(base,['python','-c',script],mount=folder,seconds=150)
+        docker_run(base,['python','-c',script+'\n'+FUNCTIONAL[p['module']]],mount=folder,seconds=150,stage='offline_functional_probe')
+        result['probe_level']='FUNCTIONAL_FIXTURE' if p['module']!='browser_use' else 'PUBLIC_API_IMPORT'
     result['status']='PASS_LIMITED'
     return result
 
@@ -154,17 +213,30 @@ def image_smoke(p):
     digest=image_pull(p['image'])
     result={'tested_artifact':digest,'scope':p['note']}
     # A separate scanner pulls the public image itself; never mounts Docker socket.
-    scanner=image_pull('aquasec/trivy:0.66.0')
-    raw=docker_run(scanner,['image','--image-src','remote','--cache-dir','/tmp/trivy','--scanners','vuln',
-                            '--severity','HIGH,CRITICAL','--format','json','--quiet',digest],
-                   network='bridge',entrypoint='/usr/local/bin/trivy',seconds=180)
-    report=json.loads(raw)
-    if 'Results' not in report: raise ValueError('Missing scanner results')
-    vulns=[v for part in report['Results'] for v in (part.get('Vulnerabilities') or [])]
+    scanner=image_pull('aquasec/trivy:0.77.0')
+    result['scanner_artifact']=scanner
+    with tempfile.TemporaryDirectory(prefix='auto-lab-scan-') as cache:
+        os.chmod(cache,0o777)
+        raw=docker_run(scanner,['image','--image-src','remote','--cache-dir','/scan-cache','--scanners','vuln',
+                                '--severity','HIGH,CRITICAL','--format','json','--quiet',digest],
+                    network='bridge',entrypoint='/usr/local/bin/trivy',seconds=240,cache=cache,stage='image_vulnerability_scan')
+    try:
+        report=json.loads(raw)
+        parts=report.get('Results')
+        if not isinstance(parts,list) or not parts: raise ValueError('Missing scanner results')
+        if any(not isinstance(part,dict) for part in parts): raise ValueError('Invalid scanner results')
+    except (ValueError,TypeError):
+        raise StageError('image_scan_parse',125,'INVALID_OR_EMPTY_REPORT')
+    vulns=[v for part in parts for v in (part.get('Vulnerabilities') or [])]
     result['image_scan']={'status':'FINDINGS' if vulns else 'NO_KNOWN_HIGH_CRITICAL','count':len(vulns),
                           'ids':[str(v.get('VulnerabilityID','')) for v in vulns[:50]]}
-    if vulns: result['status']='BLOCKED_SECURITY'; return result
-    docker_run(digest,p['args'],entrypoint=p['entrypoint'],seconds=60)
+    if vulns:
+        result['status']='BLOCKED_SECURITY'; result['blocked_at']='image_vulnerability_scan'; return result
+    docker_run(digest,p['args'],entrypoint=p['entrypoint'],seconds=60,stage='image_runtime')
+    result['probe_level']='RUNTIME_ONLY'
+    if p['entrypoint']=='n8n':
+        docker_run(digest,['-e',N8N_HEALTH],entrypoint='node',seconds=100,stage='n8n_loopback_health')
+        result['probe_level']='LOCAL_HEALTH_ENDPOINT'
     result['status']='PASS_LIMITED'
     return result
 
@@ -182,13 +254,14 @@ def analyze(project, repo=None, mode='preflight'):
         if mode=='smoke':
             if report['preflight']['archived'] or report['preflight']['source_dependency_scan']['status'] in {'FINDINGS','UNAVAILABLE'}:
                 report['status']='BLOCKED_SECURITY'
+                report['blocked_at']='archived_repository' if report['preflight']['archived'] else 'source_dependency_scan'
             else:
                 report.update(python_smoke(p) if p['kind']=='python' else image_smoke(p))
     except Exception as e:
         report['status']='INCOMPLETE'
         # Exception messages from remote/untrusted data are not displayed.
         report['error']=type(e).__name__
-        if isinstance(e,RuntimeError) and str(e).startswith('command failed (exit '): report['error']=str(e)
+        if isinstance(e,StageError): report.update(failed_stage=e.stage,exit_code=e.code,diagnostic=e.hint)
     report['elapsed_seconds']=round(time.monotonic()-start)
     return report
 
@@ -205,7 +278,8 @@ def main():
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
             f.write('## '+args.project+' — '+report['status']+'\n\n')
             f.write('\n'.join('    '+line for line in payload.splitlines())+'\n')
-    print(json.dumps({'project':args.project,'status':report['status'],'elapsed_seconds':report['elapsed_seconds']}))
+    # JSON string contains escaped control characters, so cannot form a workflow command.
+    print('AUTO_LAB_REPORT '+json.dumps(report,ensure_ascii=True,separators=(',',':')))
     return 0 if report['status'] in {'PASS_LIMITED','PREFLIGHT_ONLY'} else 1
 
 if __name__=='__main__': raise SystemExit(main())

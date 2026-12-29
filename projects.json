@@ -1,8 +1,53 @@
 {
-  "crawl4ai": {"repo":"unclecode/crawl4ai","package":"crawl4ai","module":"crawl4ai","kind":"python","note":"Import offline; browser extraction not tested"},
-  "browser-use": {"repo":"browser-use/browser-use","package":"browser-use","module":"browser_use","kind":"python","note":"Import offline; no browser, LLM or external account"},
-  "trendspyg": {"repo":"flack0x/trendspyg","package":"trendspyg","module":"trendspyg","kind":"python","note":"Import offline; live Google Trends requests not tested"},
-  "n8n": {"repo":"n8n-io/n8n","image":"docker.n8n.io/n8nio/n8n:latest","kind":"image","entrypoint":"n8n","args":["--version"],"note":"CLI version only; no workflows or credential tests"},
-  "activepieces": {"repo":"activepieces/activepieces","image":"activepieces/activepieces:latest","kind":"image","entrypoint":"node","args":["--version"],"note":"Container runtime only; PGLite/memory queue deployment not tested"},
-  "postiz": {"repo":"gitroomhq/postiz-app","image":"ghcr.io/gitroomhq/postiz-app:latest","kind":"image","entrypoint":"node","args":["--version"],"note":"Container runtime only; PostgreSQL, Redis and Temporal required for full test"}
+  "crawl4ai": {
+    "repo": "unclecode/crawl4ai",
+    "package": "crawl4ai",
+    "module": "crawl4ai",
+    "kind": "python",
+    "note": "Offline fixture: CSS structured extraction from synthetic product HTML; no browser crawl"
+  },
+  "browser-use": {
+    "repo": "browser-use/browser-use",
+    "package": "browser-use",
+    "module": "browser_use",
+    "kind": "python",
+    "note": "Import Browser and Agent public API; no actual browser, LLM or account"
+  },
+  "trendspyg": {
+    "repo": "flack0x/trendspyg",
+    "package": "trendspyg",
+    "module": "trendspyg",
+    "kind": "python",
+    "note": "Offline fixture: jewelry keyword changes, new/dropped trends, event filtering; no live Google requests"
+  },
+  "n8n": {
+    "repo": "n8n-io/n8n",
+    "image": "docker.n8n.io/n8nio/n8n:latest",
+    "kind": "image",
+    "entrypoint": "n8n",
+    "args": [
+      "--version"
+    ],
+    "note": "CLI version and local loopback /healthz startup, no workflows or credentials"
+  },
+  "activepieces": {
+    "repo": "activepieces/activepieces",
+    "image": "activepieces/activepieces:latest",
+    "kind": "image",
+    "entrypoint": "node",
+    "args": [
+      "--version"
+    ],
+    "note": "Container runtime only; PGLite/memory queue deployment not tested"
+  },
+  "postiz": {
+    "repo": "gitroomhq/postiz-app",
+    "image": "ghcr.io/gitroomhq/postiz-app:latest",
+    "kind": "image",
+    "entrypoint": "node",
+    "args": [
+      "--version"
+    ],
+    "note": "Container runtime only; PostgreSQL, Redis and Temporal required for full test"
+  }
 }

@@ -20,4 +20,34 @@ class Tests(unittest.TestCase):
     @patch('lab.request',return_value={'results':[{'vulns':[{'id':'TEST-1'}]}]})
     def test_osv(self,request):
         self.assertEqual(lab.osv([('PyPI','example','1.0')])['status'],'FINDINGS')
+    def test_probe_syntax(self):
+        for name, script in lab.FUNCTIONAL.items():
+            compile(script, name, 'exec')
+    def test_diagnostics(self):
+        self.assertEqual(lab.diagnostic(124, ''),'TIMEOUT')
+        self.assertEqual(lab.diagnostic(1, '429 too many requests'),'REGISTRY_RATE_LIMIT')
+        self.assertEqual(lab.diagnostic(1, 'permission denied'),'FILESYSTEM_PERMISSION')
+    @patch('lab.preflight',return_value={'archived':False,'source_dependency_scan':{'status':'UNAVAILABLE'}})
+    @patch('lab.python_smoke')
+    def test_scan_failure_blocks_execution(self,smoke,preflight):
+        result=lab.analyze('trendspyg',mode='smoke')
+        self.assertEqual(result['blocked_at'],'source_dependency_scan')
+        smoke.assert_not_called()
+    @patch('lab.preflight',return_value={'archived':False,'source_dependency_scan':{'status':'NOT_SCANNED'}})
+    @patch('lab.image_smoke',side_effect=lab.StageError('image_vulnerability_scan',124,'TIMEOUT'))
+    def test_stage_diagnostic_preserved(self,smoke,preflight):
+        result=lab.analyze('n8n',mode='smoke')
+        self.assertEqual(result['failed_stage'],'image_vulnerability_scan')
+        self.assertEqual(result['diagnostic'],'TIMEOUT')
+    @patch('lab.image_pull',return_value='example/image@sha256:'+'a'*64)
+    @patch('lab.docker_run',return_value='{"Results":[{"Vulnerabilities":[{"VulnerabilityID":"CVE-TEST"}]}]}')
+    def test_image_findings_block_runtime(self,run,pull):
+        result=lab.image_smoke(lab.PROJECTS['n8n'])
+        self.assertEqual(result['status'],'BLOCKED_SECURITY')
+        self.assertEqual(run.call_count,1)
+    @patch('lab.image_pull',return_value='example/image@sha256:'+'a'*64)
+    @patch('lab.docker_run',return_value='{"Results":[]}')
+    def test_missing_image_scan_not_success(self,run,pull):
+        with self.assertRaises(lab.StageError): lab.image_smoke(lab.PROJECTS['n8n'])
+        self.assertEqual(run.call_count,1)
 if __name__=='__main__': unittest.main()
