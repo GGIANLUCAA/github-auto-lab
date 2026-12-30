@@ -1,0 +1,28 @@
+name: Social growth lab
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [social_lab.py]
+permissions:
+  contents: read
+concurrency:
+  group: social-growth-lab
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Test social tools once')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        project: [gramaddict, instaloader, uiautomator2, meta-sdk]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 social_lab.py "${{ matrix.project }}"
+      - if: always()
+        run: docker ps -aq --filter name=auto-lab- | xargs -r docker rm -f
