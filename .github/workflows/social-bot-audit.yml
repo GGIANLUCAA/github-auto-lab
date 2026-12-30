@@ -1,14 +1,11 @@
 name: Social bot dependency audit
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [social-bot-pins.json]
 permissions:
   contents: read
 jobs:
   audit:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Check alternative bot pins once')
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
