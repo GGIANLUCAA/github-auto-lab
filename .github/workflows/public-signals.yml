@@ -1,0 +1,38 @@
+name: Public Signal Radar
+on:
+  push:
+    branches: [main]
+    paths: ['public_signals.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: public-signal-radar
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Validate public signal radar 2026-12-30')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 public_signals.py
+  preflight:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Validate public signal radar 2026-12-30')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        repo: [dgtlmoon/changedetection.io, DIYgod/RSSHub, inovector/mixpost, RSS-Bridge/rss-bridge]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read-only project preflight
+        env:
+          PUBLIC_REPO: ${{ matrix.repo }}
+        run: python3 lab.py custom --mode preflight --repo "$PUBLIC_REPO"
