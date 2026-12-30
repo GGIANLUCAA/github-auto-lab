@@ -72,13 +72,17 @@ def parse(raw,kind):
     info={"headers":[re.sub(r"[^a-zA-Z0-9 _./-]","?",h)[:70] for h in headings],"mapping":mapping}
     if not mapping["sku"] or not mapping[wanted]:
         return {"status":"SCHEMA_UNKNOWN",**info,"records":{}}
-    records={}; rows=0; invalid=0; duplicates=0; conflicts=0
+    records={}; rows=0; invalid=0; duplicates=0; conflicts=0; excluded=set(); reasons={}
     for row in reader:
         rows+=1
         if rows>MAX_ROWS: raise ValueError("row limit")
         key=(row.get(mapping["sku"]) or "").strip()
-        val=decimal(row.get(mapping[wanted]) or "",kind=="inventory")
+        raw_value=(row.get(mapping[wanted]) or "").strip()
+        val=decimal(raw_value,kind=="inventory")
         if not key or len(key)>180 or val is None:
+            reason="missing_sku" if not key else "long_sku" if len(key)>180 else "missing_value" if not raw_value else "negative_value" if raw_value.startswith("-") else "non_numeric_or_fractional"
+            reasons[reason]=reasons.get(reason,0)+1
+            if key: excluded.add(key)
             invalid+=1; continue
         item={wanted:val}
         if kind=="catalog":
@@ -87,9 +91,11 @@ def parse(raw,kind):
             item["price_field"]=mapping["price"]
         if key in records:
             duplicates+=1
-            if records[key]!=item: conflicts+=1
+            if records[key]!=item: conflicts+=1; excluded.add(key)
         else: records[key]=item
-    return {"status":"FETCHED" if records and not conflicts and invalid==0 else "REVIEW_REQUIRED",**info,"rows":rows,"invalid":invalid,"duplicates":duplicates,"conflicts":conflicts,"records":records}
+    for key in excluded: records.pop(key,None)
+    status="FETCHED" if records and not conflicts and invalid==0 else "PARTIAL_VALIDATED" if records else "REVIEW_REQUIRED"
+    return {"status":status,**info,"rows":rows,"invalid":invalid,"invalid_reasons":reasons,"duplicates":duplicates,"conflicts":conflicts,"excluded_skus":len(excluded),"records":records}
 def compare(a,b,kind):
     key="price" if kind=="catalog" else "stock"
     overlap=a.keys() & b.keys()
@@ -122,6 +128,9 @@ class Test(unittest.TestCase):
         self.assertEqual(b["records"]["A"]["stock"],"10")
     def test_bad(self):
         self.assertEqual(parse(b"SKU,Price\nA,1\nA,2\n","catalog")["status"],"REVIEW_REQUIRED")
+        partial=parse(b"SKU,STOCK_NUMBER\nA,4\nB,\nC,-1\n","inventory")
+        self.assertEqual(partial["status"],"PARTIAL_VALIDATED")
+        self.assertEqual(list(partial["records"]),["A"])
         self.assertEqual(parse(b"Name,Foo\nx,y\n","catalog")["status"],"SCHEMA_UNKNOWN")
         with self.assertRaises(ValueError): parse(b"<html>","catalog")
 def main():
@@ -149,8 +158,10 @@ def main():
             data["sha256"]=hashlib.sha256(raw).hexdigest()
             data["bytes"]=len(raw)
             old=previous.get("feeds",{}).get(kind,{})
-            if data["status"]==old.get("status")=="FETCHED":
+            if data["status"] in ("FETCHED","PARTIAL_VALIDATED") and old.get("status") in ("FETCHED","PARTIAL_VALIDATED"):
                 data["diff"]=compare(old["records"],data["records"],kind)
+                if "PARTIAL_VALIDATED" in (data["status"],old["status"]):
+                    data["diff"]["new"]=[]; data["diff"]["not_seen"]=[]
             r["feeds"][kind]=data
         except HTTPError as e: r["feeds"][kind]={"status":"HTTP_ERROR","code":e.code}
         except (ValueError,UnicodeError,URLError,TimeoutError,csv.Error) as e:
@@ -161,6 +172,7 @@ def main():
         brief["feeds"][kind]={k:v for k,v in data.items() if k not in ("records","diff")}
         brief["feeds"][kind]["record_count"]=len(data.get("records",{}))
         if "diff" in data: brief["feeds"][kind]["diff_counts"]={k:len(v) for k,v in data["diff"].items()}
+    brief["matched_verified_skus"]=len(r["feeds"].get("catalog",{}).get("records",{}).keys() & r["feeds"].get("inventory",{}).get("records",{}).keys())
     payload=json.dumps(brief,ensure_ascii=True)
     print("CSV_REPORT "+payload)
     if os.getenv("GITHUB_STEP_SUMMARY"):
