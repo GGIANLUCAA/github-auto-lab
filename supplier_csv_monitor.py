@@ -17,8 +17,9 @@ MAX_ROWS=200_000
 ALIASES={
     "sku":("sku","variant sku","product sku","item sku","item number","product code","product no","model","item code","style number"),
     "title":("title","name","product name","product title","item name"),
-    "price":("price","variant price","retail price","unit price","selling price","product price"),
-    "stock":("stock","qty","quantity","inventory","inventory quantity","available","available quantity","variant inventory qty","stock quantity","inventory qty","real stock","stock qty"),
+    "price":("variant cost","price","variant price","retail price","unit price","selling price","product price"),
+    "suggested":("suggest price","suggested price","suggested retail price"),
+    "stock":("stock number","stock","qty","quantity","inventory","inventory quantity","available","available quantity","variant inventory qty","stock quantity","inventory qty","real stock","stock qty"),
     "currency":("currency","currency code"),
 }
 def norm(s): return re.sub(r"[^a-z0-9]+"," ",s.lower()).strip()
@@ -82,6 +83,8 @@ def parse(raw,kind):
         item={wanted:val}
         if kind=="catalog":
             item["currency"]=(row.get(mapping["currency"]) or "").strip().upper()[:12] or None
+            item["suggested_price"]=decimal(row.get(mapping["suggested"]) or "")
+            item["price_field"]=mapping["price"]
         if key in records:
             duplicates+=1
             if records[key]!=item: conflicts+=1
@@ -93,7 +96,7 @@ def compare(a,b,kind):
     changes=[]
     for sku in sorted(overlap):
         old,new=a[sku],b[sku]
-        if kind=="catalog" and old.get("currency")!=new.get("currency"): continue
+        if kind=="catalog" and (old.get("currency")!=new.get("currency") or old.get("price_field")!=new.get("price_field")): continue
         if old[key]!=new[key]:
             event="price_up" if Decimal(new[key])>Decimal(old[key]) else "price_down"
             if kind=="inventory":
@@ -111,6 +114,12 @@ class Test(unittest.TestCase):
         a=parse(b"SKU,Price,Currency\nA,10.00,USD\nB,20,USD\n","catalog")
         b=parse(b"SKU,Price,Currency\nA,9.5,USD\nB,21,USD\n","catalog")
         self.assertEqual([x["event"] for x in compare(a["records"],b["records"],"catalog")["changes"]],["price_down","price_up"])
+    def test_supplier_schema(self):
+        a=parse(b"Variant SKU,Variant Cost,Suggest Price\nA,12.5,35\n","catalog")
+        self.assertEqual(a["records"]["A"]["price"],"12.5")
+        self.assertEqual(a["records"]["A"]["suggested_price"],"35")
+        b=parse(b"SKU,STOCK_NUMBER\nA,10\n","inventory")
+        self.assertEqual(b["records"]["A"]["stock"],"10")
     def test_bad(self):
         self.assertEqual(parse(b"SKU,Price\nA,1\nA,2\n","catalog")["status"],"REVIEW_REQUIRED")
         self.assertEqual(parse(b"Name,Foo\nx,y\n","catalog")["status"],"SCHEMA_UNKNOWN")
