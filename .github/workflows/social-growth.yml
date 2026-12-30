@@ -1,9 +1,6 @@
 name: Social growth lab
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [social_lab.py]
 permissions:
   contents: read
 concurrency:
@@ -11,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   test:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Test social tools once')
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
