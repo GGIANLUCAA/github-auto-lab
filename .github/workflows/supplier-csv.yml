@@ -1,14 +1,11 @@
 name: Supplier CSV monitor
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [supplier_csv_monitor.py]
 permissions:
   contents: read
 jobs:
   csv:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Test supplier CSV once')
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
