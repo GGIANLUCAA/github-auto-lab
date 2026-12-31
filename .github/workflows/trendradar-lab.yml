@@ -1,5 +1,12 @@
 name: TrendRadar lab
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Test scope (module does not run blocked full image)
+        type: choice
+        options: [reviewed-module, full-image]
+        default: reviewed-module
 permissions:
   contents: read
 concurrency:
@@ -17,7 +24,16 @@ jobs:
       - name: Lab self-test
         run: python3 -m unittest -v test_lab
       - name: TrendRadar isolated test
-        run: python3 trendradar_lab.py
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$MODE" = reviewed-module ]; then
+            python3 trendradar_lab.py --reviewed-module-only
+          elif [ "$MODE" = full-image ]; then
+            python3 trendradar_lab.py
+          else
+            exit 1
+          fi
       - name: Cleanup test containers
         if: always()
         run: docker ps -aq --filter name=auto-lab- | xargs -r docker rm -f
