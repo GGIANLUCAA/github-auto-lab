@@ -1,0 +1,23 @@
+name: TrendRadar lab
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: auto-lab
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Lab self-test
+        run: python3 -m unittest -v test_lab
+      - name: TrendRadar isolated test
+        run: python3 trendradar_lab.py
+      - name: Cleanup test containers
+        if: always()
+        run: docker ps -aq --filter name=auto-lab- | xargs -r docker rm -f
