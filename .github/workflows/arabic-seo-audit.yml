@@ -1,6 +1,8 @@
 name: Arabic SEO audit
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * *'
   push:
     paths:
       - '.github/workflows/arabic-seo-audit.yml'
@@ -25,14 +27,26 @@ jobs:
       - name: Check Arabic sitemap with upstream script
         run: |
           set -euo pipefail
-          python3 upstream-seo/sitemap_audit.py https://zelmiva.com/sitemap-ar.xml --limit 12 -c 2 --method GET -o audit.csv
           python3 - <<'PY'
-          import csv, os
-          rows = list(csv.DictReader(open("audit.csv", encoding="utf-8")))
+          import sys, csv, os, datetime
+          from concurrent.futures import ThreadPoolExecutor
+          sys.path.insert(0, "upstream-seo")
+          import sitemap_audit as audit
+          all_urls = audit.collect_urls("https://zelmiva.com/sitemap-ar.xml")
+          urls = list(dict.fromkeys(all_urls))
+          assert len(urls) >= 12, "Sitemap empty or incomplete"
+          assert all(u.startswith("https://zelmiva.com/ar/") and "?" not in u for u in urls), "Unexpected URL"
+          assert len(urls) == len(all_urls), "Duplicate sitemap URLs"
+          offset = (datetime.date.today().toordinal() * 12) % len(urls)
+          sample = (urls + urls)[offset:offset+12]
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              rows = list(pool.map(lambda u: audit.check_url(u, method="GET"), sample))
           good = sum(r["status"] == "200" and r["redirects"] == "0" for r in rows)
+          print(f"Unique Arabic sitemap URLs: {len(urls)}")
+          for r in rows:
+              print(r["status"], r["flag"], r["url"])
           print(f"Direct HTTP 200: {good}/{len(rows)}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write(f"### Arabic sitemap audit\nDirect HTTP 200: {good}/{len(rows)}\n")
-          assert len(rows) == 12, "Incomplete sample"
+              summary.write(f"### Arabic sitemap audit\nUnique URLs: {len(urls)}\nDirect HTTP 200: {good}/{len(rows)}\n")
           assert good == len(rows), "Some URLs need review"
           PY
