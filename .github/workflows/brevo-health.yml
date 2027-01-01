@@ -15,13 +15,37 @@ jobs:
         env:
           BREVO_KEY: ${{ secrets.BREVO }}
           BREVO_FALLBACK: ${{ secrets.BREVO_API_KEY }}
+          BREVO_SMTP_LOGIN: ${{ secrets.BREVO_SMTP_LOGIN }}
         run: |
           python3 - <<'PY'
-          import json, os, re, urllib.request as req, urllib.error as err
-          key=os.environ.get("BREVO_KEY") or os.environ.get("BREVO_FALLBACK")
-          if not key: raise SystemExit("Brevo secret missing")
-          key=key.strip()
-          print("Key format:", "Brevo API" if key.startswith("xkeysib-") else "SMTP-like" if key.startswith("xsmtpsib-") else "unrecognized")
+          import json, os, re, ssl, smtplib, urllib.request as req, urllib.error as err
+          preferred=os.environ.get("BREVO_FALLBACK","").strip()
+          legacy=os.environ.get("BREVO_KEY","").strip()
+          keys=[k for k in (preferred, legacy) if k]
+          key=next((k for k in keys if k.startswith("xkeysib-")), None)
+          smtp_key=next((k for k in keys if k.startswith("xsmtpsib-")), None)
+          if not key:
+              if not smtp_key:
+                  raise SystemExit("REST key missing or unrecognized; save it as BREVO_API_KEY")
+              print("SMTP credential found; not suitable for REST campaigns")
+              login=os.environ.get("BREVO_SMTP_LOGIN","").strip()
+              if not login:
+                  raise SystemExit("REST key missing. SMTP authentication also requires BREVO_SMTP_LOGIN.")
+              try:
+                  with smtplib.SMTP("smtp-relay.brevo.com",587,timeout=12) as smtp:
+                      smtp.ehlo()
+                      smtp.starttls(context=ssl.create_default_context())
+                      smtp.ehlo()
+                      code,_=smtp.login(login,smtp_key)
+                      print("SMTP authentication status:",code)
+              except smtplib.SMTPAuthenticationError as e:
+                  print("SMTP authentication rejected:",e.smtp_code)
+                  raise SystemExit(1)
+              except Exception:
+                  raise SystemExit("SMTP connection/authentication failed")
+              print("SMTP authentication only; no message sent")
+              raise SystemExit("REST campaigns still require BREVO_API_KEY")
+          print("REST key selected; SMTP keys ignored")
           class NoRedirect(req.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs): return None
           try:
