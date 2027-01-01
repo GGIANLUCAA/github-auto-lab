@@ -1,0 +1,62 @@
+name: Brave authentication no-search probe
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/brave-auth-health.yml'
+permissions: {}
+concurrency:
+  group: zelmiva-brave-shared-quota
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check authentication without a required search query
+        env:
+          KEY1: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+          KEY2: ${{ secrets.BRAVE_SEARCH_API_KEY2 }}
+          KEY3: ${{ secrets.BRAVE_SEARCH_API_KEY3 }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, time
+          import urllib.request as req, urllib.error as err
+          keys=[os.getenv("KEY"+str(i),"").strip() for i in range(1,4)]
+          print("Configured keys:", sum(bool(k) for k in keys))
+          print("Distinct nonempty key values:",len(set(k for k in keys if k)))
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=req.build_opener(NoRedirect())
+          def probe(token):
+              # q is required. Intentionally omit it. No actual search requested.
+              request=req.Request("https://api.search.brave.com/res/v1/web/search",headers={"X-Subscription-Token":token,"Accept":"application/json"})
+              try:
+                  with opener.open(request,timeout=15) as result:
+                      return result.status,"UNEXPECTED_SUCCESS"
+              except err.HTTPError as e:
+                  try:
+                      code=json.loads(e.read(8192)).get("error",{}).get("code","")
+                      if not isinstance(code,str) or not re.fullmatch(r"[A-Z0-9_]{1,60}",code): code="UNCLASSIFIED"
+                  except Exception: code="UNCLASSIFIED"
+                  return e.code,code
+              except Exception: return -1,"NETWORK_ERROR"
+          control=probe("invalid-control-not-a-real-credential")
+          print("Invalid control:",*control)
+          if control[0] not in (401,403) and control[1] not in ("SUBSCRIPTION_TOKEN_INVALID","API_KEY_INVALID"):
+              raise SystemExit("INCONCLUSIVE: endpoint did not distinguish invalid token; no real keys submitted.")
+          for i,key in enumerate(keys,1):
+              if not key:
+                  print("Key",i,"MISSING")
+                  continue
+              time.sleep(1.2)
+              status,code=probe(key)
+              print("Key",i,"HTTP",status,"code",code)
+              if status in (402,429,-1) or 200<=status<300:
+                  raise SystemExit("Stopped: payment, rate, network or unexpected successful request")
+              if status==422 and control[0] in (401,403):
+                  print("Key",i,"AUTH_RECOGNIZED_QUERY_REJECTED")
+              else:
+                  print("Key",i,"NOT_CONFIRMED")
+          print("No valid search term submitted. No tokens or response bodies logged.")
+          PY
