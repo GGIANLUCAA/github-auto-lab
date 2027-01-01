@@ -1,0 +1,47 @@
+name: ZELMIVA Australia market readiness
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/zelmiva-australia-readiness.yml'
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read public shipping quotes and feed currency
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request as req, urllib.error as err, urllib.parse as parse, re
+          from xml.etree import ElementTree as ET
+          origin="https://zelmiva.com"
+          def get(path,params=None):
+              url=origin+path+("?" + parse.urlencode(params) if params else "")
+              return req.urlopen(req.Request(url,headers={"Accept":"*/*","User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=30)
+          for country,city,postcode,currency in [("AU","Sydney","2000","AUD"),("FI","Helsinki","00100","EUR")]:
+              try:
+                  with get("/api/shipping/rates",dict(country=country,city=city,postcode=postcode,currency=currency)) as r:
+                      data=json.load(r)
+                      methods=data.get("methods") or []
+                      print("SHIPPING",country,"HTTP",r.status,"ok",data.get("ok"),"currency",data.get("currency"),"methods",len(methods))
+              except err.HTTPError as e: print("SHIPPING",country,"HTTP",e.code)
+              except Exception: print("SHIPPING",country,"unavailable")
+          try:
+              with get("/feed/google-merchant.xml",{"currency":"AUD"}) as r:
+                  ns="{http://base.google.com/ns/1.0}"
+                  currencies=set()
+                  count=0
+                  au=0
+                  for event,item in ET.iterparse(r,events=("end",)):
+                      if item.tag!="item": continue
+                      count+=1
+                      price=item.findtext(ns+"price","")
+                      if re.fullmatch(r"[0-9.]+ [A-Z]{3}",price): currencies.add(price.split()[-1])
+                      if any(x.findtext(ns+"country")=="AU" for x in item.findall(ns+"shipping")): au+=1
+                      item.clear()
+                  print("FEED HTTP",r.status,"items",count,"currencies",sorted(currencies),"AU shipping items",au)
+          except err.HTTPError as e: print("FEED HTTP",e.code)
+          except Exception: print("FEED unavailable or invalid XML")
+          print("Read only. No emails, payments, orders or listing submissions.")
+          PY
