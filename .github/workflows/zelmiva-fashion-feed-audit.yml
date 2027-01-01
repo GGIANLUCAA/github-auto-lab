@@ -1,0 +1,66 @@
+name: ZELMIVA fashion feed compatibility
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/zelmiva-fashion-feed-audit.yml'
+  schedule:
+    - cron: '35 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Audit public jewelry product feeds for fashion portals
+        run: |
+          python3 - <<'PY'
+          import urllib.request, xml.etree.ElementTree as ET, collections, json, re, time
+          from urllib.parse import urlparse
+          ns={"g":"http://base.google.com/ns/1.0"}
+          base="https://zelmiva.com"
+          feeds={"en":"/feed/google-merchant.xml","ar":"/feed/google-merchant-ar.xml"}
+          fields={"ITEM_ID":"id","PRODUCTNAME":"title","URL":"link","IMGURL":"image_link","PRICE_VAT":"price","MANUFACTURER":"brand","CATEGORYTEXT":"product_type","SIZE":"size","GENDER":"gender","AVAILABILITY":"availability","GTIN":"gtin","MPN":"mpn","DESCRIPTION":"description"}
+          for lang,route in feeds.items():
+              url=base+route+"?currency=EUR"
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=45) as response:
+                          raw=response.read()
+                      break
+                  except Exception:
+                      if attempt: raise
+                      time.sleep(5)
+              root=ET.fromstring(raw); rows=root.findall(".//item")
+              assert rows, "empty feed"
+              counts=collections.Counter(); categories=collections.Counter(); shipping=collections.Counter(); currencies=collections.Counter(); seen=set(); dup=0
+              for item in rows:
+                  def val(key):
+                      return (item.findtext("g:"+key,namespaces=ns) or item.findtext(key) or "").strip()
+                  for output,field in fields.items():
+                      v=val(field)
+                      if v: counts[output]+=1
+                  ident=val("id")
+                  if ident in seen: dup+=1
+                  seen.add(ident)
+                  if not val("product_type") and val("google_product_category"): counts["CATEGORY_FALLBACK"]+=1
+                  if val("availability")=="in_stock": counts["IN_STOCK"]+=1
+                  if val("link").startswith(base+"/"): counts["CANONICAL_STORE_LINK"]+=1
+                  if val("image_link").startswith("https://"): counts["HTTPS_IMAGE"]+=1
+                  if val("price"): currencies[val("price").split()[-1]]+=1
+                  if val("max_handling_time"): counts["MAX_HANDLING_TIME"]+=1
+                  if val("min_handling_time"): counts["MIN_HANDLING_TIME"]+=1
+                  for s in item.findall("g:shipping",ns):
+                      if s.findtext("g:max_handling_time",namespaces=ns): counts["SHIPPING_HANDLING_ENTRY"]+=1
+                      country=s.findtext("g:country",namespaces=ns)
+                      if country: shipping[country]+=1
+                  categories[val("product_type") or val("google_product_category") or "(missing)"]+=1
+              print("FEED",lang,"TOTAL",len(rows),"DUPLICATES",dup)
+              print("FIELD COVERAGE",json.dumps({k:counts[k] for k in sorted(set(fields)|set(counts))},ensure_ascii=False))
+              print("COUNTRY SHIPPING ENTRIES",json.dumps(dict(sorted(shipping.items()))))
+              print("CURRENCIES",json.dumps(dict(currencies)))
+              print("TOP CATEGORIES",json.dumps(categories.most_common(12),ensure_ascii=False))
+              print("REVIEW REQUIRED: GLAMI country-specific language, currency, size and dispatch time; validate category mapping and privacy/consent before any integration. No synthetic attributes; no submissions, no pixel.")
+              assert dup==0 and counts["ITEM_ID"]==len(rows) and counts["PRICE_VAT"]==len(rows)
+          PY
