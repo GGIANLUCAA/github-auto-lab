@@ -22,7 +22,7 @@ jobs:
               u=origin+path+("?" + url.urlencode(params) if params else "")
               with req.urlopen(req.Request(u,headers={"Accept":"*/*","User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=30) as r:
                   return r.status,r.read().decode(),dict(r.headers)
-          for path,params in [("/",None),("/catalog",{"currency_preview":"1"}),("/api/rates",None),("/assets/app.js",{"v":"currency-release-303"})]:
+          for path,params in [("/",None),("/catalog",{"currency_preview":"1"}),("/api/rates",None),("/assets/app.js",{"v":"currency-release-233-1798804744"})]:
               try:
                   status,body,headers=get(path,params)
                   print("HTTP",path,status,"bytes",len(body))
