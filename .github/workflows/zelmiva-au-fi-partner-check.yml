@@ -1,0 +1,57 @@
+name: ZELMIVA Australia and Finland partner readiness
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/zelmiva-au-fi-partner-check.yml'
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm public feeds, shipping and country-specific prices
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request as req, urllib.parse as parse, xml.etree.ElementTree as ET, collections, re, time
+          from decimal import Decimal
+          origin="https://zelmiva.com"
+          ns="{http://base.google.com/ns/1.0}"
+          def fetch(path,params):
+              address=origin+path+"?"+parse.urlencode(params)
+              for attempt in range(2):
+                  try:
+                      with req.urlopen(req.Request(address,headers={"Accept":"*/*","User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=40) as r:
+                          return r.status,r.read()
+                  except Exception:
+                      if attempt: raise
+                      time.sleep(3)
+          def field(x,n):
+              return x.findtext(ns+n) or x.findtext(n) or ""
+          for country,city,postcode,currency in [("AU","Sydney","2000","AUD"),("FI","Helsinki","00100","EUR")]:
+              try:
+                  status,body=fetch("/api/shipping/rates",dict(country=country,city=city,postcode=postcode,currency=currency))
+                  j=json.loads(body)
+                  print("QUOTE",country,status,json.dumps({"ok":j.get("ok"),"currency":j.get("currency"),"methods":[{k:v for k,v in m.items() if k.lower() not in ("token","secret","key","authorization","apikey")} for m in j.get("methods",[])]},ensure_ascii=False))
+                  status,body=fetch("/feed/google-merchant.xml",{"currency":currency})
+                  items=ET.fromstring(body).findall(".//item")
+                  prices=collections.Counter(); dest=0;pinned=0;good=0
+                  sample=None
+                  for item in items:
+                      price=field(item,"price")
+                      if price: prices[price.split()[-1]]+=1
+                      url=field(item,"link")
+                      if parse.parse_qs(parse.urlparse(url).query).get("currency")==[currency]:pinned+=1
+                      target=[x for x in item.findall(ns+"shipping") if field(x,"country")==country]
+                      if target:dest+=1
+                      if price.endswith(" "+currency) and url.startswith(origin+"/") and target and field(item,"id") and field(item,"image_link"):good+=1
+                      if sample is None and target and price.endswith(" "+currency):
+                          ship=target[0]
+                          sample={"title":field(item,"title"),"id":field(item,"id"),"price":price,"url":url,"feed_shipping_price":field(ship,"price"),"availability":field(item,"availability")}
+                  print("FEED",country,status,"ITEMS",len(items),"CURRENCY",dict(prices),"SHIP",dest,"PINNED",pinned,"BASIC_PASS",good)
+                  print("SAMPLE",country,json.dumps(sample,ensure_ascii=False))
+              except Exception as e:
+                  print("ERROR",country,type(e).__name__,str(e)[:140])
+                  raise
+          print("No orders or submissions. GST/VAT, import fees, checkout currency and partner acceptance require separate confirmation.")
+          PY
