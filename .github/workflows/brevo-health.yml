@@ -1,0 +1,41 @@
+name: Brevo API read-only health check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/brevo-health.yml'
+permissions: {}
+jobs:
+  check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check Brevo account without sending mail
+        env:
+          BREVO_KEY: ${{ secrets.BREVO }}
+          BREVO_FALLBACK: ${{ secrets.BREVO_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request as req, urllib.error as err
+          key=os.environ.get("BREVO_KEY") or os.environ.get("BREVO_FALLBACK")
+          if not key: raise SystemExit("Brevo secret missing")
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          try:
+              with req.build_opener(NoRedirect()).open(req.Request("https://api.brevo.com/v3/account", headers={"api-key":key,"accept":"application/json"}),timeout=15) as response:
+                  data=json.load(response)
+                  print("Brevo account HTTP",response.status)
+          except err.HTTPError as e:
+              print("Brevo account HTTP",e.code)
+              raise SystemExit(1)
+          except Exception:
+              raise SystemExit("Brevo connection failed")
+          for plan in data.get("plan",[]):
+              kind=plan.get("type","")
+              credit_type=plan.get("creditsType","")
+              credits=plan.get("credits")
+              if isinstance(kind,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,30}",kind) and isinstance(credit_type,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,30}",credit_type) and isinstance(credits,(int,float)):
+                  print(f"Plan: {kind}; {credit_type}: {credits}")
+          print("No email sent; no personal account details logged")
+          PY
