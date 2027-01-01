@@ -1,0 +1,105 @@
+name: ZELMIVA international search batches
+on:
+  push:
+    paths:
+      - '.github/workflows/zelmiva-search-batches.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [dry-run, test-keys, search-batch]
+        default: dry-run
+      free_budget_verified:
+        description: 'I verified free credits, zero paid limit and auto-reload off'
+        type: boolean
+        default: false
+      batch:
+        description: 'Batch number (0–3)'
+        type: choice
+        options: ['0','1','2','3']
+        default: '0'
+permissions: {}
+concurrency:
+  group: zelmiva-brave-shared-quota
+  cancel-in-progress: false
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Plan or run bounded searches
+        env:
+          MODE: ${{ inputs.mode || 'dry-run' }}
+          FREE_OK: ${{ github.event_name == 'workflow_dispatch' && inputs.free_budget_verified }}
+          BATCH: ${{ inputs.batch || '0' }}
+          KEY1: ${{ github.event_name == 'workflow_dispatch' && inputs.free_budget_verified && secrets.BRAVE_SEARCH_API_KEY || '' }}
+          KEY2: ${{ github.event_name == 'workflow_dispatch' && inputs.free_budget_verified && secrets.BRAVE_SEARCH_API_KEY2 || '' }}
+          KEY3: ${{ github.event_name == 'workflow_dispatch' && inputs.free_budget_verified && secrets.BRAVE_SEARCH_API_KEY3 || '' }}
+        run: |
+          python3 - <<'PY'
+          import os, json, time, urllib.request as req, urllib.error as err
+          from urllib.parse import urlencode, urlsplit, urlunsplit
+          markets = [
+              ("Saudi Arabia", ["مجوهرات متجر تسجيل بائع السعودية", "مقارنة أسعار مجوهرات السعودية", "دليل متاجر المجوهرات السعودية", "منصة بيع المجوهرات السعودية", "تسويق بالعمولة مجوهرات السعودية"]),
+              ("UAE", ["منصة بيع المجوهرات الإمارات تسجيل البائع", "دليل متاجر مجوهرات الإمارات", "مقارنة أسعار مجوهرات الإمارات", "UAE jewellery marketplace seller application", "UAE jewellery affiliate partner"]),
+              ("Finland", ["korut verkkokauppa myyjä markkinapaikka", "korut hintavertailu kauppiaille", "koruliike verkkokauppa hakemisto", "Finland jewellery affiliate program", "Finland marketplace merchant application"]),
+              ("Australia", ["Australia jewellery marketplace seller registration", "Australia jewellery price comparison merchant feed", "Australia jewellery online store directory", "Australia jewellery affiliate program", "Australia shopping product feed merchant"]),
+              ("New Zealand", ["NZ jewellery marketplace seller registration", "NZ jewellery price comparison merchant feed", "NZ jewellery online store directory", "NZ jewellery affiliate program", "NZ shopping marketplace merchant application"]),
+              ("Germany", ["Schmuck Marktplatz Händler anmelden", "Schmuck Preisvergleich Händler Produktfeed", "Schmuck Onlineshop Verzeichnis", "Schmuck Partnerprogramm Händler", "Schmuck Shopping Portal Produktdaten"]),
+              ("France", ["bijoux marketplace inscription vendeur", "bijoux comparateur prix flux marchand", "annuaire boutique bijoux indépendante", "bijoux programme affiliation marchand", "plateforme vente bijoux inscription"]),
+              ("Poland", ["biżuteria platforma sprzedaż rejestracja sprzedawcy", "biżuteria porównywarka cen plik produktowy", "katalog sklepów z biżuterią", "biżuteria program partnerski", "marketplace Polska sprzedawcy biżuteria"]),
+              ("Japan", ["ジュエリー マーケットプレイス 出店", "ジュエリー 価格比較 商品フィード", "ジュエリー 通販 店舗 一覧", "ジュエリー アフィリエイト 提携", "ジュエリー オンラインショップ 出品"]),
+              ("Russia", ["маркетплейс ювелирных изделий регистрация продавца", "ювелирные изделия сравнение цен товарный фид", "каталог интернет магазинов украшений", "партнерская программа ювелирные украшения", "площадка продажи украшений продавцы"])
+          ]
+          queries = [(m, q) for pos in range(5) for m, qs in markets for q in [qs[pos]]]
+          assert len(queries) == 50 and len(set(q for _, q in queries)) == 50
+          mode = os.environ["MODE"]
+          batch = int(os.environ["BATCH"])
+          assert 0 <= batch <= 3
+          planned = [queries[(batch*13+i) % len(queries)] for i in range(25)]
+          assert len(set(planned)) == 25
+          print("Distinct planned queries:",len(planned))
+          if mode == "dry-run":
+              for m,q in planned: print(m,":",q)
+              print("DRY RUN: zero API calls; zero email; no submissions")
+              raise SystemExit(0)
+          if os.environ.get("FREE_OK") != "true":
+              raise SystemExit("Blocked: confirm provider free budget and auto-reload off")
+          if mode not in ("test-keys","search-batch"): raise SystemExit("Unknown mode")
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=req.build_opener(NoRedirect())
+          seen=set()
+          def search(key, query):
+              if not key: return 0, []
+              request=req.Request("https://api.search.brave.com/res/v1/web/search?" + urlencode({"q":query, "count":10}),headers={"X-Subscription-Token":key,"Accept":"application/json"})
+              try:
+                  with opener.open(request,timeout=20) as res:
+                      data=json.load(res)
+                      return res.status,data.get("web",{}).get("results",[])
+              except err.HTTPError as e: return e.code,[]
+              except Exception: return -1,[]
+          todo=[(f"KEY{i}",planned[0][1]) for i in range(1,4)] if mode=="test-keys" else [("KEY1",q) for _,q in planned]
+          ok=0
+          for name,q in todo:
+              status, results=search(os.environ.get(name,"").strip(),q)
+              print(name, "HTTP",status,"results",len(results))
+              if status in (402,403,429,-1): raise SystemExit("Stopped on payment, access, quota or network issue; no key rotation")
+              if status!=200:
+                  if mode=="test-keys": continue
+                  raise SystemExit("Stopped on non-success")
+              ok+=1
+              if mode=="search-batch":
+                  for item in results:
+                      try:
+                          u=urlsplit(item.get("url",""))
+                          if u.scheme != "https" or not u.hostname or u.username or u.password: continue
+                          clean=urlunsplit((u.scheme,u.hostname,u.path,"",""))
+                          if len(clean)>300 or any(ord(c)<32 for c in clean) or clean in seen: continue
+                          seen.add(clean)
+                          print("Candidate URL:",clean)
+                      except Exception: continue
+              time.sleep(1.1)
+          print("Successful requests:",ok,"of",len(todo),"unique candidate URLs:",len(seen))
+          if ok!=len(todo): raise SystemExit("One or more keys not confirmed")
+          PY
