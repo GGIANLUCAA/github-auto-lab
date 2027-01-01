@@ -1,0 +1,45 @@
+name: ZELMIVA international market readiness
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/zelmiva-market-readiness.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Audit existing EUR merchant feeds and country coverage (no publication)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request as req, urllib.parse as url, xml.etree.ElementTree as ET, collections, re, json
+          origin="https://zelmiva.com"
+          ns={"g":"http://base.google.com/ns/1.0"}
+          targets={"AU","NZ","AE","SA","QA","CA","SE","NO","DK","PL","FI"}
+          def get(u):
+              with req.urlopen(req.Request(u,headers={"Accept":"*/*","User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=40) as r:
+                  return r.status,r.read()
+          for lang,route in [("en","/feed/google-merchant.xml"),("ar","/feed/google-merchant-ar.xml")]:
+              status,raw=get(origin+route+"?currency=EUR")
+              root=ET.fromstring(raw);items=root.findall(".//item")
+              ids=set();errors=0;country=collections.Counter();pinned=0;price_codes=collections.Counter()
+              for item in items:
+                  ident=item.findtext("g:id",namespaces=ns)
+                  price=item.findtext("g:price",namespaces=ns) or ""
+                  link=item.findtext("g:link",namespaces=ns) or item.findtext("link") or ""
+                  if not ident or ident in ids or not re.fullmatch(r"[0-9]+\.[0-9]{2} EUR",price) or not link.startswith(origin+"/"):errors+=1
+                  ids.add(ident)
+                  price_codes[price.split()[-1] if price else "missing"]+=1
+                  if url.parse_qs(url.urlparse(link).query).get("currency")==["EUR"]: pinned+=1
+                  for shipping in item.findall("g:shipping",ns):
+                      dest=shipping.findtext("g:country",namespaces=ns)
+                      p=shipping.findtext("g:price",namespaces=ns) or ""
+                      if dest in targets and p.endswith(" EUR"):country[dest]+=1
+              print("FEED",lang,"HTTP",status,"products",len(items),"unique IDs",len(ids),"errors",errors,"currencies",dict(price_codes),"links explicitly EUR",pinned)
+              print("COUNTRY COVERAGE",lang,json.dumps({c:country[c] for c in sorted(targets)}))
+              assert items and not errors
+              print("REVIEW REQUIRED",lang,"verify landing/checkout currency before new Merchant targets")
+          PY
