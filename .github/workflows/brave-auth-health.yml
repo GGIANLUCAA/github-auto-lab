@@ -1,9 +1,6 @@
 name: Brave authentication no-search probe
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/brave-auth-health.yml'
 permissions: {}
 concurrency:
   group: zelmiva-brave-shared-quota
@@ -45,6 +42,7 @@ jobs:
           print("Invalid control:",*control)
           if control[0] not in (401,403) and control[1] not in ("SUBSCRIPTION_TOKEN_INVALID","API_KEY_INVALID"):
               raise SystemExit("INCONCLUSIVE: endpoint did not distinguish invalid token; no real keys submitted.")
+          recognized=0
           for i,key in enumerate(keys,1):
               if not key:
                   print("Key",i,"MISSING")
@@ -54,9 +52,11 @@ jobs:
               print("Key",i,"HTTP",status,"code",code)
               if status in (402,429,-1) or 200<=status<300:
                   raise SystemExit("Stopped: payment, rate, network or unexpected successful request")
-              if status==422 and control[0] in (401,403):
-                  print("Key",i,"AUTH_RECOGNIZED_QUERY_REJECTED")
+              if status==422 and code not in ("SUBSCRIPTION_TOKEN_INVALID","API_KEY_INVALID","UNCLASSIFIED") and (control[0] in (401,403) or control[1] in ("SUBSCRIPTION_TOKEN_INVALID","API_KEY_INVALID")):
+                  print("Key",i,"AUTH_POSSIBLY_RECOGNIZED_QUERY_REJECTED")
+                  recognized+=1
               else:
                   print("Key",i,"NOT_CONFIRMED")
           print("No valid search term submitted. No tokens or response bodies logged.")
+          if recognized!=len(keys): raise SystemExit("One or more credentials not confirmed")
           PY
