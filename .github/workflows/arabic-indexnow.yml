@@ -1,0 +1,115 @@
+name: Arabic IndexNow
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 2 * * *'
+  push:
+    paths:
+      - '.github/workflows/arabic-indexnow.yml'
+permissions:
+  contents: read
+concurrency:
+  group: arabic-indexnow
+  cancel-in-progress: false
+jobs:
+  submit:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verify key and select changed Arabic URLs
+        id: select
+        env:
+          INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt, os, re, urllib.request as req, xml.etree.ElementTree as ET
+          from concurrent.futures import ThreadPoolExecutor
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin
+          host = "https://zelmiva.com"
+          key = os.environ.get("INDEXNOW_KEY", "")
+          assert re.fullmatch(r"[a-zA-Z0-9-]{8,128}", key), "Missing or invalid INDEXNOW_KEY"
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          def fetch(url):
+              opener = req.build_opener(NoRedirect())
+              with opener.open(req.Request(url, headers={"User-Agent":"ZELMIVA-IndexNow/1.0"}), timeout=15) as r:
+                  return r.status, r.headers, r.read(8_000_000)
+          try:
+              status, _, raw = fetch(host + "/" + key + ".txt")
+              assert status == 200 and raw.decode().strip() == key
+          except Exception:
+              raise SystemExit("IndexNow ownership file does not match the stored key")
+          print("IndexNow ownership file verified")
+          status, _, raw = fetch(host + "/sitemap-ar.xml")
+          assert status == 200
+          root = ET.fromstring(raw)
+          ns = {"s":"http://www.sitemaps.org/schemas/sitemap/0.9"}
+          assert root.tag.endswith("}urlset"), "Unexpected sitemap type"
+          today = dt.datetime.now(dt.timezone.utc).date()
+          date = (today - dt.timedelta(days=1)).isoformat()
+          event = os.environ["GITHUB_EVENT_NAME"]
+          candidates = []
+          for item in root.findall("s:url",ns):
+              url = item.findtext("s:loc", default="", namespaces=ns)
+              lastmod = item.findtext("s:lastmod", default="", namespaces=ns)
+              if lastmod[:10] == date and re.fullmatch(r"https://zelmiva[.]com/ar/[a-zA-Z0-9/%._~-]+",url):
+                  candidates.append(url)
+          candidates = list(dict.fromkeys(candidates))
+          if event != "schedule":
+              # First test: sample after the previously submitted first 20 URLs.
+              candidates = candidates[20:30]
+          else:
+              if len(candidates) > 300:
+                  print("WARNING: daily limit 300; remaining URLs need review")
+              candidates = candidates[:300]
+          class Meta(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.canonical=[]
+                  self.noindex=False
+              def handle_starttag(self, tag, attrs):
+                  a=dict(attrs)
+                  if tag=="link" and "canonical" in a.get("rel","").lower().split():
+                      self.canonical.append(a.get("href",""))
+                  if tag=="meta" and a.get("name","").lower() in ("robots","bingbot","googlebot"):
+                      self.noindex |= "noindex" in a.get("content","").lower()
+          def verify(url):
+              try:
+                  status, headers, raw = fetch(url)
+                  p=Meta()
+                  p.feed(raw.decode("utf-8",errors="replace"))
+                  ok=status==200 and len(p.canonical)==1 and urljoin(url,p.canonical[0])==url and not p.noindex and "noindex" not in headers.get("X-Robots-Tag","").lower()
+              except Exception:
+                  ok=False
+              print(("OK " if ok else "SKIP ") + url)
+              return url if ok else None
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              urls=[u for u in pool.map(verify,candidates) if u]
+          print(f"Modified date: {date}; checked: {len(candidates)}; eligible: {len(urls)}")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              out.write("urls="+" ".join(urls)+"\n")
+              out.write("count="+str(len(urls))+"\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write(f"### Arabic IndexNow\nOwnership file verified. Modified date: {date}. Checked: {len(candidates)}. Eligible: {len(urls)}.\n")
+          if candidates and not urls:
+              raise SystemExit("No changed URL passed validation")
+          PY
+      - name: Submit eligible pages using pinned upstream IndexNow action
+        if: steps.select.outputs.count != '0'
+        uses: jakob-bagterp/index-now-submit-sitemap-urls-action@a534f04028eb0b94bbba7a4d2e147bf01eeda4cc
+        with:
+          host: zelmiva.com
+          api_key: ${{ secrets.INDEXNOW_KEY }}
+          api_key_location: https://zelmiva.com/${{ secrets.INDEXNOW_KEY }}.txt
+          endpoint: indexnow
+          urls: ${{ steps.select.outputs.urls }}
+          retries: '0'
+      - name: Record status
+        if: success()
+        env:
+          COUNT: ${{ steps.select.outputs.count }}
+        run: echo "IndexNow step completed; URL count $COUNT" >> "$GITHUB_STEP_SUMMARY"
