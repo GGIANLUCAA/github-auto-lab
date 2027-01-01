@@ -20,6 +20,8 @@ jobs:
           import json, os, re, urllib.request as req, urllib.error as err
           key=os.environ.get("BREVO_KEY") or os.environ.get("BREVO_FALLBACK")
           if not key: raise SystemExit("Brevo secret missing")
+          key=key.strip()
+          print("Key format:", "Brevo API" if key.startswith("xkeysib-") else "SMTP-like" if key.startswith("xsmtpsib-") else "unrecognized")
           class NoRedirect(req.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs): return None
           try:
@@ -28,6 +30,13 @@ jobs:
                   print("Brevo account HTTP",response.status)
           except err.HTTPError as e:
               print("Brevo account HTTP",e.code)
+              try:
+                  data=json.loads(e.read(4096)); msg=str(data.get("message","")).lower()
+                  if "ip address" in msg or "unauthorized ip" in msg: reason="IP authorization required"
+                  elif "key" in msg and ("invalid" in msg or "not found" in msg or "not valid" in msg): reason="API key rejected"
+                  else: reason="authentication or access rejected"
+                  print("Diagnostic:",reason)
+              except Exception: print("Diagnostic: no structured error")
               raise SystemExit(1)
           except Exception:
               raise SystemExit("Brevo connection failed")
