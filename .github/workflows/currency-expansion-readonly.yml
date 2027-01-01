@@ -1,0 +1,116 @@
+name: Currency expansion read-only test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/currency-expansion-readonly.yml'
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test currencies and public product prices without publishing
+        shell: bash
+        run: |
+          cat > currency-core.mjs <<'EOF'
+          // Experimental currency engine; no deployment or payment activation.
+          export const EXISTING = Object.freeze(['EUR','USD','GBP','CHF']);
+          export const ADDED = Object.freeze(['AUD','NZD','AED','SAR','QAR','CAD','SEK','NOK','DKK','PLN']);
+          export const CURRENCIES = Object.freeze([...EXISTING,...ADDED]);
+          export const COUNTRY = Object.freeze({AU:'AUD',NZ:'NZD',AE:'AED',SA:'SAR',QA:'QAR',CA:'CAD',SE:'SEK',NO:'NOK',DK:'DKK',PL:'PLN',US:'USD',GB:'GBP',CH:'CHF',FI:'EUR',IT:'EUR',DE:'EUR',FR:'EUR'});
+          export function currencyForCountry(country) { return COUNTRY[String(country).toUpperCase()] ?? null; }
+          function supported(currency) { if(!CURRENCIES.includes(currency)) throw new Error('Unsupported currency: '+currency); }
+          export function parseRates(rows, now = Date.now()) {
+            if(!Array.isArray(rows)) throw new Error('Invalid FX response');
+            const rates={EUR:1}, dates={};
+            for(const row of rows) {
+              if(row.base !== 'EUR' || !CURRENCIES.includes(row.quote) || row.quote==='EUR') continue;
+              const time=Date.parse(row.date+'T00:00:00Z');
+              if(!Number.isFinite(time) || time>now || now-time>7*86400000 || !Number.isFinite(row.rate) || row.rate<=0) throw new Error('Invalid or stale FX: '+row.quote);
+              if(Object.hasOwn(rates,row.quote)) throw new Error('Duplicate FX: '+row.quote);
+              rates[row.quote]=row.rate; dates[row.quote]=row.date;
+            }
+            for(const c of CURRENCIES) if(!Object.hasOwn(rates,c)) throw new Error('Missing FX: '+c);
+            return Object.freeze({rates:Object.freeze(rates),dates:Object.freeze(dates),expiresAt:Math.min(...Object.values(dates).map(d=>Date.parse(d+'T00:00:00Z')+7*86400000))});
+          }
+          export async function fetchRates(fetcher=fetch) {
+            const date=new Date().toISOString().slice(0,10);
+            const url='https://api.frankfurter.dev/v2/rates?base=EUR&date='+date+'&quotes='+CURRENCIES.filter(c=>c!=='EUR').join(',');
+            const res=await fetcher(url,{signal:AbortSignal.timeout(15000)});
+            if(!res.ok) throw new Error('FX HTTP '+res.status);
+            return parseRates(await res.json());
+          }
+          export function convertMinor(eurMinor,currency,snapshot,now=Date.now()) {
+            supported(currency);
+            if(!Number.isSafeInteger(eurMinor)||eurMinor<0) throw new Error('Invalid EUR minor amount');
+            if(currency==='EUR') return eurMinor;
+            if(!snapshot||!Number.isFinite(snapshot.expiresAt)||now>=snapshot.expiresAt) throw new Error('FX unavailable or expired');
+            const rate=snapshot.rates[currency];
+            if(!Number.isFinite(rate)||rate<=0) throw new Error('Missing FX: '+currency);
+            const amount=Math.round(eurMinor*rate);
+            if(!Number.isSafeInteger(amount)) throw new Error('Amount overflow');
+            return amount;
+          }
+          export function feedPrice(eurMinor,currency,snapshot) { return (convertMinor(eurMinor,currency,snapshot)/100).toFixed(2)+' '+currency; }
+          export function displayPrice(eurMinor,currency,snapshot,locale='en') { return new Intl.NumberFormat(locale,{style:'currency',currency}).format(convertMinor(eurMinor,currency,snapshot)/100); }
+          export function checkoutQuote(eurItemsMinor,eurShippingMinor,currency,snapshot,verifiedPaymentCurrencies=[]) {
+            // Call only with verified payment-provider presentment capability.
+            if(!verifiedPaymentCurrencies.includes(currency)) throw new Error('Payment currency not verified: '+currency);
+            const items=eurItemsMinor.map(n=>convertMinor(n,currency,snapshot));
+            const shipping=convertMinor(eurShippingMinor,currency,snapshot);
+            const total=items.reduce((a,b)=>a+b,shipping);
+            if(!Number.isSafeInteger(total)) throw new Error('Total overflow');
+            return {currency,items,shipping,total};
+          }
+          
+          EOF
+          cat > currency-core.test.mjs <<'EOF'
+          import test from 'node:test';
+          import assert from 'node:assert/strict';
+          import {ADDED,CURRENCIES,COUNTRY,parseRates,convertMinor,feedPrice,displayPrice,checkoutQuote} from './currency-core.mjs';
+          const date=new Date().toISOString().slice(0,10);
+          const rows=CURRENCIES.filter(c=>c!=='EUR').map((quote,i)=>({base:'EUR',quote,date,rate:1.123+i/10}));
+          const snapshot=parseRates(rows);
+          test('14 unique currencies and ten country mappings',()=>{ assert.equal(new Set(CURRENCIES).size,14); assert.equal(ADDED.length,10); for(const c of ADDED) assert.ok(Object.values(COUNTRY).includes(c)); });
+          test('all currency prices, shipping and checkout totals',()=>{for(const c of CURRENCIES){const p=convertMinor(12345,c,snapshot);const s=convertMinor(999,c,snapshot);assert.ok(p>0&&s>0);assert.match(feedPrice(12345,c,snapshot),new RegExp('^\\d+\\.\\d{2} '+c+'$'));assert.ok(displayPrice(12345,c,snapshot));assert.equal(checkoutQuote([12345,12345],999,c,snapshot,[c]).total,2*p+s);}});
+          test('reject missing, stale, invalid and duplicate FX',()=>{assert.throws(()=>parseRates(rows.slice(1)));assert.throws(()=>parseRates(rows.map(r=>({...r,date:'2000-01-01'}))));assert.throws(()=>parseRates(rows.map(r=>({...r,rate:0}))));assert.throws(()=>parseRates([...rows,rows[0]]));});
+          test('reject stale snapshot, unsupported currency and unverified payment',()=>{assert.throws(()=>convertMinor(100,'AUD',{...snapshot,expiresAt:0}));assert.throws(()=>convertMinor(100,'XYZ',snapshot));assert.throws(()=>convertMinor(-100,'AUD',snapshot));assert.throws(()=>checkoutQuote([100],0,'AUD',snapshot));});
+          
+          EOF
+          node --test currency-core.test.mjs
+          python3 - <<'PY'
+          import urllib.request as req, xml.etree.ElementTree as ET, json
+          from decimal import Decimal
+          url="https://zelmiva.com/feed/google-merchant.xml?currency=EUR"
+          with req.urlopen(req.Request(url,headers={"Accept":"*/*","User-Agent":"ZelmivaOwnerReadinessCheck/1.0"}),timeout=45) as r:
+              root=ET.fromstring(r.read())
+              print("FEED HTTP",r.status)
+          ns={"g":"http://base.google.com/ns/1.0"}
+          items=root.findall(".//item")
+          assert items, "Empty feed"
+          prices=[]
+          for item in items:
+              p,c=item.findtext("g:price",namespaces=ns).split()
+              assert c=="EUR" and Decimal(p)>=0
+              cents=Decimal(p)*100
+              assert cents==int(cents)
+              prices.append(int(cents))
+          print("EUR products",len(prices))
+          with open("prices.json","w") as f: json.dump(prices,f)
+          
+          PY
+          cat > preview.mjs <<'EOF'
+          import fs from 'node:fs';
+          import {fetchRates,ADDED,feedPrice} from './currency-core.mjs';
+          const prices=JSON.parse(fs.readFileSync('prices.json','utf8'));
+          const snapshot=await fetchRates();
+          for(const c of ADDED) {
+           const result=prices.map(p=>feedPrice(p,c,snapshot));
+           if(result.some(p=>!p.endsWith(' '+c)||!Number.isFinite(Number(p.split(' ')[0])))) throw Error('Bad output '+c);
+           console.log('PREVIEW',c,'products',result.length,'FX date',snapshot.dates[c]);
+          }
+          
+          EOF
+          node preview.mjs
